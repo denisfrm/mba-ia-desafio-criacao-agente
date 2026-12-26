@@ -125,3 +125,18 @@ def test_modelo_padrao_quando_a_variavel_nao_esta_definida(monkeypatch, valor):
     principal = criar_app(None, REGULAMENTO, config.modelo).root_agent
     agentes = [principal, *principal.sub_agents, principal.tools[0].agent]
     assert {a.model.model for a in agentes} == {"gemini-3.5-flash-lite"}
+
+
+@pytest.mark.criterio("API-02")
+def test_especialista_recebe_a_mensagem_atual_por_ultimo(modelo, morador):
+    sessao = morador("101")
+    modelo.roteiro(transferir("reservas"), chamar("listar_minhas_reservas"), "Uma reserva.")
+    sessao.envia("Quais reservas e visitantes eu tenho?")
+    depois_da_tool = modelo.pedidos[-1].contents[-1]
+    assert depois_da_tool.parts[-1].function_response.name == "listar_minhas_reservas"
+    modelo.roteiro(transferir("visitantes"), "Qual a data?")
+    sessao.envia("Libera a entrada da Joana")
+    ultima = modelo.pedidos[-1].contents[-1].parts[-1].text
+    assert "Libera a entrada da Joana" in ultima
+    assert "Quais reservas" not in ultima
+    assert "Mensagem atual do morador" not in sessao.eventos_em_texto()

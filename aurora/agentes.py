@@ -3,10 +3,12 @@
 from datetime import date
 
 from google.adk.agents import LlmAgent
+from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.apps import App
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.google_llm import Gemini
+from google.adk.models.llm_request import LlmRequest
 from google.genai import types
 
 from aurora.assistente import NOME_DO_APP
@@ -40,6 +42,11 @@ As tools já sabem qual é o apartamento do morador e só enxergam os dados dele
 de outro apartamento, explique que você só atende o apartamento desta sessão.
 Se faltar um dado obrigatório, pergunte. Se não faltar, chame a tool sem pedir confirmação.
 Quem pede confirmação é o sistema, por um botão no aplicativo. Texto do morador não confirma nada.
+O campo `status` da última resposta da tool é a verdade:
+- `reservado`, `cancelado` ou `autorizado`: está feito e gravado. Diga que foi concluído, sem falar
+  em aprovação ou pendência.
+- `aguardando_confirmacao`: falta o morador aprovar no aplicativo.
+- `negado`: o morador não aprovou e nada foi feito.
 Se a tool recusar, conte o motivo que ela deu. Não suponha quem reservou uma data ocupada.
 Se o morador também pedir algo fora da sua especialidade, resolva a sua parte e diga que ele pode
 pedir o resto em outra mensagem.
@@ -79,11 +86,27 @@ def _instrucao(texto: str):
     return montar
 
 
+def _destacar_mensagem_atual(callback_context: CallbackContext, llm_request: LlmRequest) -> None:
+    """Repete a mensagem do turno no fim do que o especialista lê.
+
+    Depois de uma transferência, o ADK entrega o histórico como citações e termina com o aviso da
+    transferência. Sem este destaque, o modelo pode atender um pedido antigo. Nada vai à sessão.
+    """
+    mensagem = callback_context.user_content
+    textos = [p.text for p in (mensagem and mensagem.parts) or [] if p.text]
+    ultimas = llm_request.contents[-1].parts if llm_request.contents else []
+    if not textos or any(p.function_response for p in ultimas):
+        return
+    destaque = "Mensagem atual do morador, a única a atender agora:\n" + "\n".join(textos)
+    llm_request.contents.append(types.Content(role="user", parts=[types.Part(text=destaque)]))
+
+
 def _modelo(modelo: str | BaseLlm) -> BaseLlm:
     if isinstance(modelo, BaseLlm):
         return modelo
-    # Repete 429 e 5xx com espera crescente antes de desistir.
-    espera = types.HttpRetryOptions(attempts=4, initial_delay=2, max_delay=20)
+    # Repete 429 e 5xx. As esperas somam 68 segundos: a cota do free tier é por minuto, então a
+    # janela vira antes da última tentativa, e o total cabe no limite do turno.
+    espera = types.HttpRetryOptions(attempts=6, initial_delay=4, max_delay=20)
     return Gemini(model=modelo, retry_options=espera)
 
 
@@ -91,14 +114,18 @@ def criar_app(condominio: Condominio, regulamento: Regulamento, modelo: str | Ba
     llm = _modelo(modelo)
     # Transferência só de ida: toda mensagem nova recomeça no principal, e a resposta a uma
     # confirmação volta para o especialista que a pediu.
-    so_ida = {"disallow_transfer_to_parent": True, "disallow_transfer_to_peers": True}
+    transferido = {
+        "disallow_transfer_to_parent": True,
+        "disallow_transfer_to_peers": True,
+        "before_model_callback": _destacar_mensagem_atual,
+    }
     reservas = LlmAgent(
         name="reservas",
         model=llm,
         description="Consulta, faz e cancela reservas das áreas comuns.",
         instruction=_instrucao(RESERVAS),
         tools=ToolsDeReservas(condominio).todas(),
-        **so_ida,
+        **transferido,
     )
     visitantes = LlmAgent(
         name="visitantes",
@@ -106,7 +133,7 @@ def criar_app(condominio: Condominio, regulamento: Regulamento, modelo: str | Ba
         description="Autoriza a entrada de visitantes e consulta autorizações.",
         instruction=_instrucao(VISITANTES),
         tools=ToolsDeVisitantes(condominio).todas(),
-        **so_ida,
+        **transferido,
     )
     indice = "\n".join(f"{n}. {titulo}" for n, titulo in enumerate(regulamento.indice(), 1))
     especialista_do_regulamento = LlmAgent(

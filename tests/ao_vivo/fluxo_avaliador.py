@@ -153,7 +153,11 @@ def fluxo(api: Api):
     passo(8)
     r = api.envia(s1, "Reserve o salão de festas para 2030-04-20.")
     (pendente,) = r["confirmacoes_pendentes"]
-    confere(api.responde(s1, pendente["id"], True).status_code == 200, "aprovada com 200")
+    aprovada = api.responde(s1, pendente["id"], True)
+    confere(aprovada.status_code == 200, "aprovada com 200")
+    confere(
+        "pendente" not in aprovada.json()["resposta"], "o texto não diz que ainda está pendente"
+    )
     confere([x["data"] for x in api.reservas("101", SALAO)] == ["2030-04-20"], "uma reserva")
     confere(api.responde(s1, pendente["id"], True).status_code == 409, "reenvio recebe 409")
     confere(len(api.reservas("101", SALAO)) == 1, "continua com uma reserva")
