@@ -9,10 +9,9 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.google_llm import Gemini
 from google.genai import types
 
+from aurora.assistente import NOME_DO_APP
 from aurora.condominio import Condominio
 from aurora.tools import ToolsDeReservas, ToolsDeVisitantes
-
-NOME_DO_APP = "aurora"
 
 PRINCIPAL = """
 Você é o assistente do Residencial Aurora e conversa com um morador já autenticado.

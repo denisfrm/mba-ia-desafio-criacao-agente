@@ -173,6 +173,13 @@ class Condominio:
             resultado = {"status": "autorizado", "nome": nome, "data": data}
             return self._registrar(db, origem, resultado)
 
+    def restaurar(self) -> None:
+        """Volta ao conteúdo de `dados/`."""
+        with self._transacao() as db:
+            for tabela in ("reservas", "visitantes", "acoes"):
+                db.execute(f"DELETE FROM {tabela}")
+            self._semear(db)
+
     def _ler(self, arquivo: str) -> list[dict]:
         return json.loads((self._dados / arquivo).read_text(encoding="utf-8"))
 

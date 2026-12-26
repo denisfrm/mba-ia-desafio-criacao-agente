@@ -10,6 +10,7 @@ from google.adk.runners import Runner
 from google.adk.sessions.base_session_service import BaseSessionService
 from google.genai import types
 
+NOME_DO_APP = "aurora"
 USUARIO = "morador"
 # Nome da chamada com que o ADK registra, nos eventos, um pedido de confirmação.
 PEDIDO_DE_CONFIRMACAO = "adk_request_confirmation"
@@ -70,22 +71,27 @@ def _texto_final(eventos: list[Event]) -> str:
     return "\n".join(textos).strip()
 
 
+async def apagar_sessoes(sessoes: BaseSessionService) -> None:
+    existentes = await sessoes.list_sessions(app_name=NOME_DO_APP, user_id=USUARIO)
+    for sessao in existentes.sessions:
+        await sessoes.delete_session(app_name=NOME_DO_APP, user_id=USUARIO, session_id=sessao.id)
+
+
 class Assistente:
     def __init__(self, app: App, sessoes: BaseSessionService):
-        self._app = app
         self._sessoes = sessoes
         self._runner = Runner(app=app, session_service=sessoes)
         self._travas: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def criar_sessao(self, apartamento: str) -> str:
         sessao = await self._sessoes.create_session(
-            app_name=self._app.name, user_id=USUARIO, state={"apartamento": apartamento}
+            app_name=NOME_DO_APP, user_id=USUARIO, state={"apartamento": apartamento}
         )
         return sessao.id
 
     async def eventos(self, session_id: str) -> list[Event]:
         sessao = await self._sessoes.get_session(
-            app_name=self._app.name, user_id=USUARIO, session_id=session_id
+            app_name=NOME_DO_APP, user_id=USUARIO, session_id=session_id
         )
         if sessao is None:
             raise SessaoInexistente
