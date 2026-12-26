@@ -33,5 +33,9 @@ class ModeloFalso(BaseLlm):
             yield passo
             return
         partes = passo if isinstance(passo, list) else [passo]
-        partes = [types.Part(text=p) if isinstance(p, str) else p for p in partes]
+        # Cópia: o ADK grava o id da chamada na própria parte, e cada chamada tem o seu.
+        partes = [types.Part(text=p) if isinstance(p, str) else p.model_copy() for p in partes]
+        for parte in partes:
+            if parte.function_call:
+                parte.function_call = parte.function_call.model_copy()
         yield LlmResponse(content=types.Content(role="model", parts=partes))

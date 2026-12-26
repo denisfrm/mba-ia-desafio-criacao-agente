@@ -1,6 +1,8 @@
 """Liga a API ao Runner do ADK."""
 
 import asyncio
+import logging
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from weakref import WeakValueDictionary
 
@@ -10,10 +12,15 @@ from google.adk.runners import Runner
 from google.adk.sessions.base_session_service import BaseSessionService
 from google.genai import types
 
+from aurora.condominio import Condominio
+
+registro = logging.getLogger(__name__)
+
 NOME_DO_APP = "aurora"
 USUARIO = "morador"
 # Nome da chamada com que o ADK registra, nos eventos, um pedido de confirmação.
 PEDIDO_DE_CONFIRMACAO = "adk_request_confirmation"
+LIMITE_DO_TURNO = 90  # segundos
 
 
 class SessaoInexistente(Exception):
@@ -24,11 +31,16 @@ class ConfirmacaoNaoPendente(Exception):
     pass
 
 
+class ModeloIndisponivel(Exception):
+    """O modelo falhou e nenhuma ação do turno foi gravada."""
+
+
 @dataclass(frozen=True)
 class Confirmacao:
     id: str
     acao: str
     detalhes: dict
+    chamada_id: str  # a chamada de tool que ficou esperando
 
 
 @dataclass(frozen=True)
@@ -53,6 +65,7 @@ def pendentes(eventos: list[Event]) -> list[Confirmacao]:
             id=chamada.id,
             acao=chamada.args["originalFunctionCall"]["name"],
             detalhes=chamada.args["toolConfirmation"]["payload"],
+            chamada_id=chamada.args["originalFunctionCall"]["id"],
         )
         for evento in eventos
         for chamada in evento.get_function_calls()
@@ -78,7 +91,8 @@ async def apagar_sessoes(sessoes: BaseSessionService) -> None:
 
 
 class Assistente:
-    def __init__(self, app: App, sessoes: BaseSessionService):
+    def __init__(self, app: App, sessoes: BaseSessionService, condominio: Condominio):
+        self._condominio = condominio
         self._sessoes = sessoes
         self._runner = Runner(app=app, session_service=sessoes)
         self._travas: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -99,33 +113,85 @@ class Assistente:
 
     async def enviar(self, session_id: str, texto: str) -> Resposta:
         async with self._trava(session_id):
-            await self.eventos(session_id)
+            antes = await self.eventos(session_id)
             # Só parte de texto: o que o morador escreve nunca vira resposta de confirmação.
-            return await self._executar(session_id, types.Part(text=texto))
+            return await self._executar(session_id, antes, types.Part(text=texto))
 
     async def confirmar(self, session_id: str, id: str, confirmado: bool) -> Resposta:
         async with self._trava(session_id):
+            antes = await self.eventos(session_id)
             # O ADK aceita em silêncio uma confirmação repetida; quem recusa é esta checagem.
-            if id not in {p.id for p in pendentes(await self.eventos(session_id))}:
+            pedido = next((p for p in pendentes(antes) if p.id == id), None)
+            if pedido is None:
                 raise ConfirmacaoNaoPendente
             resposta = types.FunctionResponse(
                 id=id, name=PEDIDO_DE_CONFIRMACAO, response={"confirmed": confirmado}
             )
-            return await self._executar(session_id, types.Part(function_response=resposta))
+            parte = types.Part(function_response=resposta)
+            return await self._executar(session_id, antes, parte, pedido)
 
     def _trava(self, session_id: str) -> asyncio.Lock:
         """Um turno por vez em cada sessão."""
         return self._travas.setdefault(session_id, asyncio.Lock())
 
-    async def _executar(self, session_id: str, parte: types.Part) -> Resposta:
-        mensagem = types.Content(role="user", parts=[parte])
-        novos = [
-            evento
-            async for evento in self._runner.run_async(
-                user_id=USUARIO, session_id=session_id, new_message=mensagem
-            )
-        ]
-        return Resposta(_texto_final(novos), pendentes(await self.eventos(session_id)))
+    async def _executar(
+        self,
+        session_id: str,
+        antes: list[Event],
+        parte: types.Part,
+        pedido: Confirmacao | None = None,
+    ) -> Resposta:
+        texto = await self._conversar(session_id, parte)
+        eventos = await self.eventos(session_id)
+        abertas = pendentes(eventos)
+        ja_abertas = {p.id for p in pendentes(antes)}
+        # Sem texto é normal quando o turno parou esperando uma confirmação nova.
+        if not texto and all(p.id in ja_abertas for p in abertas):
+            texto = self._resultado_do_sistema(session_id, eventos[len(antes) :], pedido)
+        return Resposta(texto, abertas)
+
+    async def _conversar(self, session_id: str, parte: types.Part) -> str:
+        """Roda o turno. Devolve vazio quando o modelo falha ou não escreve nada."""
+        novos: list[Event] = []
+        turno = self._runner.run_async(
+            user_id=USUARIO,
+            session_id=session_id,
+            new_message=types.Content(role="user", parts=[parte]),
+        )
+        try:
+            # As tools são síncronas: o limite nunca corta uma gravação pela metade.
+            async with asyncio.timeout(LIMITE_DO_TURNO), aclosing(turno):
+                async for evento in turno:
+                    novos.append(evento)
+        except Exception:
+            registro.exception("O turno da sessão %s falhou.", session_id)
+            return ""
+        if erro := next((e for e in novos if e.error_code), None):
+            registro.error("O modelo falhou: %s %s", erro.error_code, erro.error_message)
+            return ""
+        return _texto_final(novos)
+
+    def _resultado_do_sistema(
+        self, session_id: str, novos: list[Event], pedido: Confirmacao | None
+    ) -> str:
+        """Conta o que o turno fez quando o modelo não pôde contar."""
+        chamadas = [pedido.chamada_id] if pedido else []
+        chamadas += [c.id for evento in novos for c in evento.get_function_calls()]
+        # O banco do condomínio diz o que foi gravado, mesmo se o evento da tool se perdeu.
+        if acoes := self._condominio.acoes_gravadas(session_id, chamadas):
+            return " ".join(self._descrever(acao) for acao in acoes)
+        if pedido:
+            for resposta in (r for evento in novos for r in evento.get_function_responses()):
+                if resposta.id == pedido.chamada_id and "motivo" in resposta.response:
+                    return f"O pedido não foi executado. {resposta.response['motivo']}"
+        raise ModeloIndisponivel
+
+    def _descrever(self, acao: dict) -> str:
+        if acao["status"] == "autorizado":
+            return f"Entrada de {acao['nome']} autorizada para {acao['data']}."
+        area = self._condominio.buscar_area(acao["area"]).nome
+        verbo = {"reservado": "confirmada", "cancelado": "cancelada"}[acao["status"]]
+        return f"Reserva {verbo}: {area} em {acao['data']}, código {acao['codigo']}."
 
     async def encerrar(self) -> None:
         await self._runner.close()

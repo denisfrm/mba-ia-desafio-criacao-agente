@@ -1,18 +1,19 @@
 """Contrato HTTP do assistente e rotas de verificação."""
 
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
-from pydantic import BaseModel, StrictBool
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictStr
 
 from aurora.agentes import criar_app
 from aurora.assistente import (
     Assistente,
     ConfirmacaoNaoPendente,
+    ModeloIndisponivel,
     Resposta,
     SessaoInexistente,
 )
@@ -21,23 +22,31 @@ from aurora.config import Config
 from aurora.regulamento import Regulamento
 
 
+def _nao_vazio(texto: str) -> str:
+    if not texto.strip():
+        raise ValueError("não pode estar em branco")
+    return texto
+
+
 class NovaSessao(BaseModel):
-    apartamento: str
+    apartamento: StrictStr
 
 
 class Mensagem(BaseModel):
-    texto: str
+    texto: Annotated[StrictStr, Field(max_length=4000), AfterValidator(_nao_vazio)]
 
 
 class RespostaDeConfirmacao(BaseModel):
-    id: str
+    id: StrictStr
     confirmado: StrictBool
 
 
 def _corpo(resposta: Resposta) -> dict:
     return {
         "resposta": resposta.texto,
-        "confirmacoes_pendentes": [asdict(p) for p in resposta.pendentes],
+        "confirmacoes_pendentes": [
+            {"id": p.id, "acao": p.acao, "detalhes": p.detalhes} for p in resposta.pendentes
+        ],
     }
 
 
@@ -45,7 +54,9 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
     condominio = Condominio(config.armazenamento / "condominio.db", config.dados)
     regulamento = Regulamento(config.dados / "regulamento.md")
     sessoes = SqliteSessionService(str(config.armazenamento / "sessoes.db"))
-    assistente = Assistente(criar_app(condominio, regulamento, modelo or config.modelo), sessoes)
+    assistente = Assistente(
+        criar_app(condominio, regulamento, modelo or config.modelo), sessoes, condominio
+    )
 
     @asynccontextmanager
     async def ciclo(_: FastAPI):
@@ -62,6 +73,14 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
     async def confirmacao_nao_pendente(_: Request, __: ConfirmacaoNaoPendente):
         detalhe = "Não existe confirmação pendente com esse id nesta sessão."
         return JSONResponse({"detail": detalhe}, status_code=409)
+
+    @api.exception_handler(ModeloIndisponivel)
+    async def modelo_indisponivel(_: Request, __: ModeloIndisponivel):
+        detalhe = (
+            "O assistente está indisponível no momento e nada foi alterado."
+            " Aguarde um pouco e tente de novo, repetindo o pedido."
+        )
+        return JSONResponse({"detail": detalhe}, status_code=503)
 
     def exigir_apartamento(apartamento: str) -> str:
         if not condominio.apartamento_existe(apartamento):

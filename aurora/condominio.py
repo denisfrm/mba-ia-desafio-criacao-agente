@@ -173,6 +173,12 @@ class Condominio:
             resultado = {"status": "autorizado", "nome": nome, "data": data}
             return self._registrar(db, origem, resultado)
 
+    def acoes_gravadas(self, sessao: str, chamadas: list[str]) -> list[dict]:
+        """O que essas chamadas de tool gravaram, na ordem em que foram feitas."""
+        with self._transacao() as db:
+            acoes = [self._acao(db, Origem(sessao, chamada)) for chamada in chamadas]
+        return [acao for acao in acoes if acao]
+
     def restaurar(self) -> None:
         """Volta ao conteúdo de `dados/`."""
         with self._transacao() as db:
