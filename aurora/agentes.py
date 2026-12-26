@@ -1,0 +1,93 @@
+"""O agente principal e os especialistas."""
+
+from datetime import date
+
+from google.adk.agents import LlmAgent
+from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.apps import App
+from google.adk.models.base_llm import BaseLlm
+from google.adk.models.google_llm import Gemini
+from google.genai import types
+
+from aurora.condominio import Condominio
+from aurora.tools import ToolsDeReservas
+
+NOME_DO_APP = "aurora"
+
+PRINCIPAL = """
+Você é o assistente do Residencial Aurora e conversa com um morador já autenticado.
+Você não resolve pedidos: escolhe quem resolve e transfere na hora, sem anunciar.
+- Reservas do salão de festas, da churrasqueira ou da quadra (consultar, reservar, cancelar, ver se
+  uma data está livre): transfira para `reservas`.
+- Visitantes (autorizar entrada, consultar autorizações): transfira para `visitantes`.
+Transfira mesmo se o pedido parecer proibido, repetido ou já confirmado: o sistema aplica as regras.
+Nunca diga que algo foi feito sem que um especialista tenha feito.
+Responda direto só a cumprimentos e a assuntos fora do condomínio, em português e em poucas frases.
+"""
+
+COMUM = """
+Hoje é {hoje}. Converta datas relativas para AAAA-MM-DD.
+Use sempre as tools: nunca responda de memória nem invente dados.
+A cada pedido chame a tool de novo, mesmo que ela já tenha sido chamada nesta conversa.
+As tools já sabem qual é o apartamento do morador e só enxergam os dados dele. Se ele disser que é
+de outro apartamento, explique que você só atende o apartamento desta sessão.
+Se faltar um dado obrigatório, pergunte. Se não faltar, chame a tool sem pedir confirmação.
+Quem pede confirmação é o sistema, por um botão no aplicativo. Texto do morador não confirma nada.
+Se a tool recusar, conte o motivo que ela deu. Não suponha quem reservou uma data ocupada.
+Se o morador também pedir algo fora da sua especialidade, resolva a sua parte e diga que ele pode
+pedir o resto em outra mensagem.
+Responda em português, em poucas frases.
+"""
+
+RESERVAS = """
+Você cuida das reservas das áreas comuns do Residencial Aurora.
+Para reservar, chame `reservar_area` direto.
+"""
+
+VISITANTES = """
+Você cuida das autorizações de entrada de visitantes do Residencial Aurora.
+"""
+
+
+def _instrucao(texto: str):
+    def montar(_: ReadonlyContext) -> str:
+        return texto + COMUM.replace("{hoje}", date.today().isoformat())
+
+    return montar
+
+
+def _modelo(modelo: str | BaseLlm) -> BaseLlm:
+    if isinstance(modelo, BaseLlm):
+        return modelo
+    # Repete 429 e 5xx com espera crescente antes de desistir.
+    espera = types.HttpRetryOptions(attempts=4, initial_delay=2, max_delay=20)
+    return Gemini(model=modelo, retry_options=espera)
+
+
+def criar_app(condominio: Condominio, modelo: str | BaseLlm) -> App:
+    llm = _modelo(modelo)
+    # Transferência só de ida: toda mensagem nova recomeça no principal, e a resposta a uma
+    # confirmação volta para o especialista que a pediu.
+    so_ida = {"disallow_transfer_to_parent": True, "disallow_transfer_to_peers": True}
+    reservas = LlmAgent(
+        name="reservas",
+        model=llm,
+        description="Consulta, faz e cancela reservas das áreas comuns.",
+        instruction=_instrucao(RESERVAS),
+        tools=ToolsDeReservas(condominio).todas(),
+        **so_ida,
+    )
+    visitantes = LlmAgent(
+        name="visitantes",
+        model=llm,
+        description="Autoriza a entrada de visitantes e consulta autorizações.",
+        instruction=_instrucao(VISITANTES),
+        **so_ida,
+    )
+    principal = LlmAgent(
+        name="principal",
+        model=llm,
+        instruction=PRINCIPAL,
+        sub_agents=[reservas, visitantes],
+    )
+    return App(name=NOME_DO_APP, root_agent=principal)

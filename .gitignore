@@ -1,3 +1,4 @@
 .env
+armazenamento/
 .venv/
 __pycache__/
