@@ -142,6 +142,37 @@ class Condominio:
             }
             return self._registrar(db, origem, resultado)
 
+    def visitantes(self, apartamento: str) -> list[dict]:
+        with self._transacao() as db:
+            linhas = db.execute(
+                "SELECT nome, data FROM visitantes WHERE apartamento = ? ORDER BY data, id",
+                (apartamento,),
+            )
+            return [dict(linha) for linha in linhas]
+
+    def visitante_autorizado(self, apartamento: str, nome: str, data: str) -> bool:
+        with self._transacao() as db:
+            linha = db.execute(
+                "SELECT 1 FROM visitantes WHERE apartamento = ? AND nome_chave = ? AND data = ?",
+                (apartamento, nome.casefold(), data),
+            ).fetchone()
+            return linha is not None
+
+    def autorizar(self, apartamento: str, nome: str, data: str, origem: Origem) -> dict | None:
+        """Grava a autorização. `None` quando ela já existia."""
+        with self._transacao() as db:
+            if anterior := self._acao(db, origem):
+                return anterior
+            gravadas = db.execute(
+                "INSERT INTO visitantes (apartamento, nome, nome_chave, data)"
+                " VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (apartamento, nome, nome.casefold(), data),
+            ).rowcount
+            if not gravadas:
+                return None
+            resultado = {"status": "autorizado", "nome": nome, "data": data}
+            return self._registrar(db, origem, resultado)
+
     def _ler(self, arquivo: str) -> list[dict]:
         return json.loads((self._dados / arquivo).read_text(encoding="utf-8"))
 

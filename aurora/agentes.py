@@ -10,7 +10,7 @@ from google.adk.models.google_llm import Gemini
 from google.genai import types
 
 from aurora.condominio import Condominio
-from aurora.tools import ToolsDeReservas
+from aurora.tools import ToolsDeReservas, ToolsDeVisitantes
 
 NOME_DO_APP = "aurora"
 
@@ -48,6 +48,7 @@ a data, chame antes `listar_minhas_reservas`.
 
 VISITANTES = """
 Você cuida das autorizações de entrada de visitantes do Residencial Aurora.
+Para autorizar, chame `autorizar_visitante` com o nome e a data da visita.
 """
 
 
@@ -84,6 +85,7 @@ def criar_app(condominio: Condominio, modelo: str | BaseLlm) -> App:
         model=llm,
         description="Autoriza a entrada de visitantes e consulta autorizações.",
         instruction=_instrucao(VISITANTES),
+        tools=ToolsDeVisitantes(condominio).todas(),
         **so_ida,
     )
     principal = LlmAgent(

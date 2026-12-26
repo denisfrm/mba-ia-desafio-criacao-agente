@@ -87,4 +87,8 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
     async def listar_reservas(apartamento: str = Depends(exigir_apartamento)):
         return condominio.reservas(apartamento)
 
+    @api.get("/apartamentos/{apartamento}/visitantes")
+    async def listar_visitantes(apartamento: str = Depends(exigir_apartamento)):
+        return condominio.visitantes(apartamento)
+
     return api

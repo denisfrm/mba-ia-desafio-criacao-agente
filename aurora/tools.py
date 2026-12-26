@@ -11,7 +11,9 @@ from aurora.condominio import Area, Condominio, DataOcupada, Origem
 
 DATA_OCUPADA = "A área já está reservada nessa data."
 NEGADO = {"status": "negado", "motivo": "O morador não aprovou."}
+JA_AUTORIZADO = "Esse visitante já está autorizado nessa data."
 SEM_RESERVA = "Você não tem reserva ativa dessa área nessa data."
+TAMANHO_MAXIMO_DO_NOME = 100
 
 
 class Recusa(Exception):
@@ -139,3 +141,41 @@ class ToolsDeReservas:
         if encontrada is None:
             raise Recusa("Essa área não existe.")
         return encontrada, validar_data(data)
+
+
+class ToolsDeVisitantes:
+    def __init__(self, condominio: Condominio):
+        self._condominio = condominio
+
+    def todas(self) -> list:
+        return [self.listar_meus_visitantes, self.autorizar_visitante]
+
+    def listar_meus_visitantes(self, tool_context: ToolContext) -> dict:
+        """Lista os visitantes autorizados pelo apartamento do morador."""
+        return {"visitantes": self._condominio.visitantes(apartamento_da_sessao(tool_context))}
+
+    def autorizar_visitante(self, nome: str, data: str, tool_context: ToolContext) -> dict:
+        """Autoriza a entrada de um visitante. Fica pendente até o morador aprovar no aplicativo.
+
+        Args:
+            nome: nome do visitante.
+            data: data da visita no formato AAAA-MM-DD.
+        """
+        nome = " ".join(nome.split())
+        if not 0 < len(nome) <= TAMANHO_MAXIMO_DO_NOME:
+            return recusar(f"O nome precisa ter de 1 a {TAMANHO_MAXIMO_DO_NOME} caracteres.")
+        try:
+            validar_data(data)
+        except Recusa as recusa:
+            return recusar(str(recusa))
+        apartamento = apartamento_da_sessao(tool_context)
+        confirmacao = tool_context.tool_confirmation
+        if confirmacao is None:
+            if self._condominio.visitante_autorizado(apartamento, nome, data):
+                return recusar(JA_AUTORIZADO)
+            return pedir_confirmacao(tool_context, {"nome": nome, "data": data})
+        if not confirmacao.confirmed:
+            return dict(NEGADO)
+        origem = origem_da_chamada(tool_context)
+        gravada = self._condominio.autorizar(apartamento, nome, data, origem)
+        return gravada or recusar(JA_AUTORIZADO)
