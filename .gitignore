@@ -2,3 +2,4 @@
 armazenamento/
 .venv/
 __pycache__/
+.idea/
