@@ -82,6 +82,9 @@ class Condominio:
         caminho_db.parent.mkdir(parents=True, exist_ok=True)
         self._preparar()
 
+    def apartamento_existe(self, numero: str) -> bool:
+        return numero in self._apartamentos
+
     def areas(self) -> list[Area]:
         return list(self._areas)
 
@@ -89,6 +92,10 @@ class Condominio:
         """Aceita o id ou o nome da área, sem diferenciar acento, hífen e maiúscula."""
         chave = _chave(texto)
         return next((a for a in self._areas if chave in (_chave(a.id), _chave(a.nome))), None)
+
+    def data_ocupada(self, area: str, data: str) -> bool:
+        with self._transacao() as db:
+            return self._ocupada(db, area, data)
 
     def reservas(self, apartamento: str) -> list[dict]:
         with self._transacao() as db:
@@ -112,6 +119,27 @@ class Condominio:
             except sqlite3.IntegrityError as erro:
                 raise DataOcupada from erro
             resultado = {"status": "reservado", "codigo": codigo, "area": area, "data": data}
+            return self._registrar(db, origem, resultado)
+
+    def cancelar(self, apartamento: str, area: str, data: str, origem: Origem) -> dict | None:
+        """Cancela a reserva ativa do próprio apartamento. `None` quando ele não tem uma."""
+        with self._transacao() as db:
+            if anterior := self._acao(db, origem):
+                return anterior
+            linha = db.execute(
+                "UPDATE reservas SET cancelada = 1"
+                " WHERE apartamento = ? AND area = ? AND data = ? AND cancelada = 0"
+                " RETURNING codigo",
+                (apartamento, area, data),
+            ).fetchone()
+            if linha is None:
+                return None
+            resultado = {
+                "status": "cancelado",
+                "codigo": linha["codigo"],
+                "area": area,
+                "data": data,
+            }
             return self._registrar(db, origem, resultado)
 
     def _ler(self, arquivo: str) -> list[dict]:
@@ -152,6 +180,11 @@ class Condominio:
             " VALUES (:apartamento, :nome, :nome_chave, :data)",
             [v | {"nome_chave": v["nome"].casefold()} for v in self._ler("visitantes.json")],
         )
+
+    @staticmethod
+    def _ocupada(db: sqlite3.Connection, area: str, data: str) -> bool:
+        consulta = "SELECT 1 FROM reservas WHERE area = ? AND data = ? AND cancelada = 0"
+        return db.execute(consulta, (area, data)).fetchone() is not None
 
     @staticmethod
     def _codigo_inedito(db: sqlite3.Connection) -> str:

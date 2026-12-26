@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
@@ -42,9 +42,14 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
     async def sessao_inexistente(_: Request, __: SessaoInexistente):
         return JSONResponse({"detail": "Sessão não encontrada."}, status_code=404)
 
+    def exigir_apartamento(apartamento: str) -> str:
+        if not condominio.apartamento_existe(apartamento):
+            raise HTTPException(404, "Apartamento não encontrado.")
+        return apartamento
+
     @api.post("/sessoes", status_code=201)
     async def criar_sessao(corpo: NovaSessao):
-        return {"session_id": await assistente.criar_sessao(corpo.apartamento)}
+        return {"session_id": await assistente.criar_sessao(exigir_apartamento(corpo.apartamento))}
 
     @api.post("/sessoes/{session_id}/mensagens")
     async def enviar_mensagem(session_id: str, corpo: Mensagem):
@@ -56,7 +61,7 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
         return [evento.model_dump(mode="json", exclude_none=True) for evento in eventos]
 
     @api.get("/apartamentos/{apartamento}/reservas")
-    async def listar_reservas(apartamento: str):
+    async def listar_reservas(apartamento: str = Depends(exigir_apartamento)):
         return condominio.reservas(apartamento)
 
     return api

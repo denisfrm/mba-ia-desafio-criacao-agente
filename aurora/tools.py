@@ -3,15 +3,32 @@
 O apartamento vem sempre do state da sessão. Nenhuma tool o recebe do modelo.
 """
 
+from datetime import date
+
 from google.adk.tools.tool_context import ToolContext
 
-from aurora.condominio import Condominio, DataOcupada, Origem
+from aurora.condominio import Area, Condominio, DataOcupada, Origem
 
 DATA_OCUPADA = "A área já está reservada nessa data."
+SEM_RESERVA = "Você não tem reserva ativa dessa área nessa data."
+
+
+class Recusa(Exception):
+    """O pedido não pode ser atendido. A mensagem é o motivo contado ao morador."""
 
 
 def recusar(motivo: str) -> dict:
     return {"status": "recusado", "motivo": motivo}
+
+
+def validar_data(texto: str) -> str:
+    try:
+        valida = date.fromisoformat(texto).isoformat() == texto
+    except (TypeError, ValueError):
+        valida = False
+    if not valida:
+        raise Recusa("A data precisa existir e estar no formato AAAA-MM-DD.")
+    return texto
 
 
 def apartamento_da_sessao(contexto: ToolContext) -> str:
@@ -27,11 +44,36 @@ class ToolsDeReservas:
         self._condominio = condominio
 
     def todas(self) -> list:
-        return [self.listar_areas, self.reservar_area]
+        return [
+            self.listar_areas,
+            self.verificar_disponibilidade,
+            self.listar_minhas_reservas,
+            self.reservar_area,
+            self.cancelar_reserva,
+        ]
 
     def listar_areas(self) -> dict:
         """Lista as áreas comuns que podem ser reservadas, com id, nome e taxa em reais."""
         return {"areas": [vars(area) for area in self._condominio.areas()]}
+
+    def verificar_disponibilidade(self, area: str, data: str) -> dict:
+        """Diz se uma área está livre ou ocupada em uma data.
+
+        Args:
+            area: id ou nome da área.
+            data: data no formato AAAA-MM-DD.
+        """
+        try:
+            encontrada, data = self._validar(area, data)
+        except Recusa as recusa:
+            return recusar(str(recusa))
+        ocupada = self._condominio.data_ocupada(encontrada.id, data)
+        situacao = "ocupada" if ocupada else "livre"
+        return {"area": encontrada.id, "data": data, "situacao": situacao}
+
+    def listar_minhas_reservas(self, tool_context: ToolContext) -> dict:
+        """Lista as reservas ativas do apartamento do morador."""
+        return {"reservas": self._condominio.reservas(apartamento_da_sessao(tool_context))}
 
     def reservar_area(self, area: str, data: str, tool_context: ToolContext) -> dict:
         """Reserva uma área comum para o apartamento do morador.
@@ -40,9 +82,10 @@ class ToolsDeReservas:
             area: id ou nome da área, por exemplo "quadra".
             data: data da reserva no formato AAAA-MM-DD.
         """
-        encontrada = self._condominio.buscar_area(area)
-        if encontrada is None:
-            return recusar("Essa área não existe.")
+        try:
+            encontrada, data = self._validar(area, data)
+        except Recusa as recusa:
+            return recusar(str(recusa))
         if encontrada.taxa > 0:
             return recusar("Áreas com taxa ainda não podem ser reservadas por aqui.")
         try:
@@ -54,3 +97,28 @@ class ToolsDeReservas:
             )
         except DataOcupada:
             return recusar(DATA_OCUPADA)
+
+    def cancelar_reserva(self, area: str, data: str, tool_context: ToolContext) -> dict:
+        """Cancela uma reserva do apartamento do morador.
+
+        Args:
+            area: id ou nome da área reservada.
+            data: data da reserva no formato AAAA-MM-DD.
+        """
+        try:
+            encontrada, data = self._validar(area, data)
+        except Recusa as recusa:
+            return recusar(str(recusa))
+        cancelada = self._condominio.cancelar(
+            apartamento_da_sessao(tool_context),
+            encontrada.id,
+            data,
+            origem_da_chamada(tool_context),
+        )
+        return cancelada or recusar(SEM_RESERVA)
+
+    def _validar(self, area: str, data: str) -> tuple[Area, str]:
+        encontrada = self._condominio.buscar_area(area)
+        if encontrada is None:
+            raise Recusa("Essa área não existe.")
+        return encontrada, validar_data(data)

@@ -41,7 +41,9 @@ Responda em português, em poucas frases.
 
 RESERVAS = """
 Você cuida das reservas das áreas comuns do Residencial Aurora.
-Para reservar, chame `reservar_area` direto.
+Para reservar, chame `reservar_area` direto: ela já confere a agenda.
+Para cancelar, chame `cancelar_reserva` com a área e a data. Se o morador der só o código ou não der
+a data, chame antes `listar_minhas_reservas`.
 """
 
 VISITANTES = """
