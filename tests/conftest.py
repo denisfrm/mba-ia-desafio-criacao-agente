@@ -1,3 +1,4 @@
+import socket
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,21 @@ class Morador:
         partes = [p for e in self.eventos() for p in (e.get("content") or {}).get("parts", [])]
         respostas = [p["function_response"] for p in partes if p.get("function_response")]
         return [r["response"] for r in respostas if r["name"] == nome]
+
+
+@pytest.fixture(autouse=True)
+def sem_chave_e_sem_rede(monkeypatch):
+    """Nenhum teste depende de chave nem sai desta máquina."""
+    conectar = socket.socket.connect
+
+    def so_local(self, endereco):
+        if self.family != socket.AF_UNIX and endereco[0] not in ("127.0.0.1", "::1"):
+            raise AssertionError(f"teste tentou acessar a rede: {endereco}")
+        return conectar(self, endereco)
+
+    monkeypatch.setattr(socket.socket, "connect", so_local)
+    for variavel in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(variavel, raising=False)
 
 
 @pytest.fixture
