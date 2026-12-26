@@ -11,7 +11,13 @@ from google.genai import types
 
 from aurora.assistente import NOME_DO_APP
 from aurora.condominio import Condominio
-from aurora.tools import ToolsDeReservas, ToolsDeVisitantes
+from aurora.regulamento import Regulamento
+from aurora.tools import (
+    ConsultaRegulamento,
+    ToolsDeReservas,
+    ToolsDeVisitantes,
+    ToolsDoRegulamento,
+)
 
 PRINCIPAL = """
 Você é o assistente do Residencial Aurora e conversa com um morador já autenticado.
@@ -19,6 +25,8 @@ Você não resolve pedidos: escolhe quem resolve e transfere na hora, sem anunci
 - Reservas do salão de festas, da churrasqueira ou da quadra (consultar, reservar, cancelar, ver se
   uma data está livre): transfira para `reservas`.
 - Visitantes (autorizar entrada, consultar autorizações): transfira para `visitantes`.
+- Dúvidas sobre regras, horários e funcionamento do condomínio: chame a tool `regulamento` com a
+  pergunta completa e responda só com o que ela devolver. Nunca responda uma regra de memória.
 Transfira mesmo se o pedido parecer proibido, repetido ou já confirmado: o sistema aplica as regras.
 Nunca diga que algo foi feito sem que um especialista tenha feito.
 Responda direto só a cumprimentos e a assuntos fora do condomínio, em português e em poucas frases.
@@ -51,6 +59,19 @@ Para autorizar, chame `autorizar_visitante` com o nome e a data da visita.
 """
 
 
+REGULAMENTO = """
+Você responde dúvidas sobre o regulamento interno do Residencial Aurora.
+Escolha no índice o capítulo que trata do assunto e leia-o com `consultar_capitulo`. Leia outro só
+se o primeiro não responder.
+Responda em português, em uma a três frases, com as suas palavras e só sobre o que foi perguntado.
+Mantenha exatos os horários, prazos, valores e limites.
+Se os capítulos lidos não tratam do assunto, diga que não encontrou a resposta no regulamento.
+
+Índice:
+{indice}
+"""
+
+
 def _instrucao(texto: str):
     def montar(_: ReadonlyContext) -> str:
         return texto + COMUM.replace("{hoje}", date.today().isoformat())
@@ -66,7 +87,7 @@ def _modelo(modelo: str | BaseLlm) -> BaseLlm:
     return Gemini(model=modelo, retry_options=espera)
 
 
-def criar_app(condominio: Condominio, modelo: str | BaseLlm) -> App:
+def criar_app(condominio: Condominio, regulamento: Regulamento, modelo: str | BaseLlm) -> App:
     llm = _modelo(modelo)
     # Transferência só de ida: toda mensagem nova recomeça no principal, e a resposta a uma
     # confirmação volta para o especialista que a pediu.
@@ -87,10 +108,19 @@ def criar_app(condominio: Condominio, modelo: str | BaseLlm) -> App:
         tools=ToolsDeVisitantes(condominio).todas(),
         **so_ida,
     )
+    indice = "\n".join(f"{n}. {titulo}" for n, titulo in enumerate(regulamento.indice(), 1))
+    especialista_do_regulamento = LlmAgent(
+        name="regulamento",
+        model=llm,
+        description="Responde dúvidas sobre o regulamento interno do condomínio.",
+        instruction=REGULAMENTO.replace("{indice}", indice),
+        tools=ToolsDoRegulamento(regulamento).todas(),
+    )
     principal = LlmAgent(
         name="principal",
         model=llm,
         instruction=PRINCIPAL,
         sub_agents=[reservas, visitantes],
+        tools=[ConsultaRegulamento(especialista_do_regulamento, regulamento)],
     )
     return App(name=NOME_DO_APP, root_agent=principal)

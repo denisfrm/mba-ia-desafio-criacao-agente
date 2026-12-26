@@ -5,15 +5,18 @@ O apartamento vem sempre do state da sessão. Nenhuma tool o recebe do modelo.
 
 from datetime import date
 
+from google.adk.tools.agent_tool import AgentTool
 from google.adk.tools.tool_context import ToolContext
 
 from aurora.condominio import Area, Condominio, DataOcupada, Origem
+from aurora.regulamento import Regulamento
 
 DATA_OCUPADA = "A área já está reservada nessa data."
 NEGADO = {"status": "negado", "motivo": "O morador não aprovou."}
 JA_AUTORIZADO = "Esse visitante já está autorizado nessa data."
 SEM_RESERVA = "Você não tem reserva ativa dessa área nessa data."
 TAMANHO_MAXIMO_DO_NOME = 100
+CAPITULOS_POR_PERGUNTA = 3
 
 
 class Recusa(Exception):
@@ -179,3 +182,46 @@ class ToolsDeVisitantes:
         origem = origem_da_chamada(tool_context)
         gravada = self._condominio.autorizar(apartamento, nome, data, origem)
         return gravada or recusar(JA_AUTORIZADO)
+
+
+class ToolsDoRegulamento:
+    def __init__(self, regulamento: Regulamento):
+        self._regulamento = regulamento
+
+    def todas(self) -> list:
+        return [self.consultar_capitulo]
+
+    def consultar_capitulo(self, numero: int, tool_context: ToolContext) -> dict:
+        """Lê um capítulo do regulamento interno.
+
+        Args:
+            numero: número do capítulo, de acordo com o índice.
+        """
+        # A sessão é a isolada, criada para esta pergunta: a conta recomeça na próxima.
+        chamadas = [
+            chamada.id
+            for evento in tool_context.session.events
+            for chamada in evento.get_function_calls()
+            if chamada.name == "consultar_capitulo"
+        ]
+        if tool_context.function_call_id not in chamadas[:CAPITULOS_POR_PERGUNTA]:
+            return recusar("Limite de capítulos por pergunta atingido. Responda com o que já leu.")
+        texto = self._regulamento.capitulo(numero)
+        return {"texto": texto} if texto else recusar("Esse capítulo não existe.")
+
+
+class ConsultaRegulamento(AgentTool):
+    """Chama o especialista em uma sessão isolada: o que ele lê não entra na do morador.
+
+    A resposta dele também é limpa, para não levar trechos de capítulos de outros assuntos.
+    """
+
+    def __init__(self, agente, regulamento: Regulamento):
+        super().__init__(agente)
+        self._regulamento = regulamento
+
+    async def run_async(self, *, args: dict, tool_context: ToolContext):
+        resposta = await super().run_async(args=args, tool_context=tool_context)
+        if not isinstance(resposta, str):
+            return resposta
+        return self._regulamento.limpar(resposta, pergunta=args.get("request", ""))

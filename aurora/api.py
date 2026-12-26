@@ -18,6 +18,7 @@ from aurora.assistente import (
 )
 from aurora.condominio import Condominio
 from aurora.config import Config
+from aurora.regulamento import Regulamento
 
 
 class NovaSessao(BaseModel):
@@ -42,8 +43,9 @@ def _corpo(resposta: Resposta) -> dict:
 
 def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
     condominio = Condominio(config.armazenamento / "condominio.db", config.dados)
+    regulamento = Regulamento(config.dados / "regulamento.md")
     sessoes = SqliteSessionService(str(config.armazenamento / "sessoes.db"))
-    assistente = Assistente(criar_app(condominio, modelo or config.modelo), sessoes)
+    assistente = Assistente(criar_app(condominio, regulamento, modelo or config.modelo), sessoes)
 
     @asynccontextmanager
     async def ciclo(_: FastAPI):

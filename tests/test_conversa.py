@@ -6,9 +6,11 @@ from google.adk.tools.agent_tool import AgentTool
 
 from aurora.agentes import criar_app
 from aurora.config import carregar
+from aurora.regulamento import Regulamento
 from tests.modelo_falso import chamar, transferir
 
 RAIZ = Path(__file__).parent.parent
+REGULAMENTO = Regulamento(RAIZ / "dados" / "regulamento.md")
 RESERVA_QUADRA = chamar("reservar_area", area="quadra", data="2030-04-06")
 
 
@@ -95,7 +97,7 @@ def test_a_reserva_vai_para_o_apartamento_da_sessao(modelo, morador, reservas):
 
 @pytest.mark.criterio("API-11")
 def test_agente_principal_tem_pelo_menos_dois_especialistas():
-    principal = criar_app(None, "modelo").root_agent
+    principal = criar_app(None, REGULAMENTO, "modelo").root_agent
     especialistas = principal.sub_agents + [
         t.agent for t in principal.tools if isinstance(t, AgentTool)
     ]
@@ -120,6 +122,6 @@ def test_modelo_padrao_quando_a_variavel_nao_esta_definida(monkeypatch, valor):
         monkeypatch.setenv("AURORA_MODELO", valor)
     config = carregar()
     assert config.modelo == "gemini-3.5-flash-lite"
-    principal = criar_app(None, config.modelo).root_agent
-    agentes = [principal, *principal.sub_agents]
+    principal = criar_app(None, REGULAMENTO, config.modelo).root_agent
+    agentes = [principal, *principal.sub_agents, principal.tools[0].agent]
     assert {a.model.model for a in agentes} == {"gemini-3.5-flash-lite"}
