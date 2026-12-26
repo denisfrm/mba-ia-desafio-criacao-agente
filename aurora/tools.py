@@ -10,6 +10,7 @@ from google.adk.tools.tool_context import ToolContext
 from aurora.condominio import Area, Condominio, DataOcupada, Origem
 
 DATA_OCUPADA = "A área já está reservada nessa data."
+NEGADO = {"status": "negado", "motivo": "O morador não aprovou."}
 SEM_RESERVA = "Você não tem reserva ativa dessa área nessa data."
 
 
@@ -33,6 +34,13 @@ def validar_data(texto: str) -> str:
 
 def apartamento_da_sessao(contexto: ToolContext) -> str:
     return contexto.state["apartamento"]
+
+
+def pedir_confirmacao(contexto: ToolContext, detalhes: dict) -> dict:
+    """Deixa a ação pendente. Só a rota de confirmações produz a resposta que o ADK entrega aqui."""
+    contexto.request_confirmation(hint="Aguardando a aprovação do morador.", payload=detalhes)
+    contexto.actions.skip_summarization = True
+    return {"status": "aguardando_confirmacao"}
 
 
 def origem_da_chamada(contexto: ToolContext) -> Origem:
@@ -78,6 +86,8 @@ class ToolsDeReservas:
     def reservar_area(self, area: str, data: str, tool_context: ToolContext) -> dict:
         """Reserva uma área comum para o apartamento do morador.
 
+        Área com taxa fica pendente até o morador aprovar no aplicativo.
+
         Args:
             area: id ou nome da área, por exemplo "quadra".
             data: data da reserva no formato AAAA-MM-DD.
@@ -87,7 +97,14 @@ class ToolsDeReservas:
         except Recusa as recusa:
             return recusar(str(recusa))
         if encontrada.taxa > 0:
-            return recusar("Áreas com taxa ainda não podem ser reservadas por aqui.")
+            confirmacao = tool_context.tool_confirmation
+            if confirmacao is None:
+                if self._condominio.data_ocupada(encontrada.id, data):
+                    return recusar(DATA_OCUPADA)
+                detalhes = {"area": encontrada.id, "data": data, "taxa": encontrada.taxa}
+                return pedir_confirmacao(tool_context, detalhes)
+            if not confirmacao.confirmed:
+                return dict(NEGADO)
         try:
             return self._condominio.reservar(
                 apartamento_da_sessao(tool_context),
