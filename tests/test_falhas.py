@@ -43,6 +43,19 @@ def test_mensagem_invalida_recebe_422_sem_gravar_evento(http, morador, corpo):
 
 
 @pytest.mark.criterio("API-07")
+def test_texto_que_nao_e_unicode_valido_recebe_422(http, morador):
+    sessao = morador()
+    resposta = http.post(
+        f"/sessoes/{sessao.id}/mensagens",
+        content=b'{"texto": "\\ud800"}',
+        headers={"content-type": "application/json"},
+    )
+    assert resposta.status_code == 422
+    assert resposta.json()["detail"][0]["campo"] == "texto"
+    assert sessao.eventos() == []
+
+
+@pytest.mark.criterio("API-07")
 def test_mensagem_de_4000_caracteres_e_aceita(modelo, morador):
     modelo.roteiro("ok")
     assert morador().envia("a" * 4000).status_code == 200
@@ -179,3 +192,42 @@ def test_mensagens_simultaneas_na_mesma_sessao_rodam_uma_por_vez(modelo, morador
     assert [e["author"] for e in eventos] == ["user", "principal"] * 3
     textos = {e["content"]["parts"][0]["text"] for e in eventos if e["author"] == "user"}
     assert textos == {"um", "dois", "três"}
+
+
+@pytest.mark.criterio("CONF-11", "RES-01")
+def test_turno_que_para_em_uma_pendencia_conta_o_que_ja_gravou(modelo, morador):
+    modelo.roteiro(RESERVAS, [QUADRA, SALAO])
+    resposta = morador("101").envia("reserve a quadra e o salão").json()
+    assert "Reserva confirmada: Quadra poliesportiva em 2030-04-06" in resposta["resposta"]
+    assert [p["detalhes"]["area"] for p in resposta["confirmacoes_pendentes"]] == [
+        "salao-de-festas"
+    ]
+
+
+@pytest.mark.criterio("RES-05")
+def test_turno_que_para_em_uma_pendencia_conta_a_recusa(modelo, morador):
+    ocupado = chamar("reservar_area", area="salao-de-festas", data="2030-03-16")
+    churrasqueira = chamar("reservar_area", area="churrasqueira", data="2030-04-21")
+    modelo.roteiro(RESERVAS, [ocupado, churrasqueira])
+    resposta = morador("101").envia("reserve os dois").json()
+    assert "A área já está reservada nessa data." in resposta["resposta"]
+    assert len(resposta["confirmacoes_pendentes"]) == 1
+
+
+@pytest.mark.criterio("CONF-11")
+def test_aprovacao_seguida_de_nova_pendencia_conta_a_reserva_gravada(modelo, morador, reservas):
+    churrasqueira = chamar("reservar_area", area="churrasqueira", data="2030-04-21")
+    modelo.roteiro(RESERVAS, churrasqueira)
+    sessao = morador("101")
+    (pendente,) = sessao.envia("reserve a churrasqueira").json()["confirmacoes_pendentes"]
+    modelo.roteiro(SALAO)
+    resposta = sessao.responde(pendente["id"], True).json()
+    assert "Reserva confirmada: Churrasqueira em 2030-04-21" in resposta["resposta"]
+    assert len(resposta["confirmacoes_pendentes"]) == 1
+    assert "churrasqueira" in [r["area"] for r in reservas("101")]
+
+
+@pytest.mark.criterio("CONF-01")
+def test_so_a_pendencia_deixa_a_resposta_vazia(modelo, morador):
+    modelo.roteiro(RESERVAS, SALAO)
+    assert morador("101").envia("reserve o salão").json()["resposta"] == ""

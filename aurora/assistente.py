@@ -145,9 +145,13 @@ class Assistente:
         eventos = await self.eventos(session_id)
         abertas = pendentes(eventos)
         ja_abertas = {p.id for p in pendentes(antes)}
-        # Sem texto é normal quando o turno parou esperando uma confirmação nova.
-        if not texto and all(p.id in ja_abertas for p in abertas):
-            texto = self._resultado_do_sistema(session_id, eventos[len(antes) :], pedido)
+        parou_esperando = any(p.id not in ja_abertas for p in abertas)
+        if not texto:
+            novos = eventos[len(antes) :]
+            texto = self._relato_do_sistema(session_id, novos, pedido, parou_esperando)
+            # Sem texto só é normal quando o turno parou esperando uma confirmação nova.
+            if not texto and not parou_esperando:
+                raise ModeloIndisponivel
         return Resposta(texto, abertas)
 
     async def _conversar(self, session_id: str, parte: types.Part) -> str:
@@ -171,20 +175,27 @@ class Assistente:
             return ""
         return _texto_final(novos)
 
-    def _resultado_do_sistema(
-        self, session_id: str, novos: list[Event], pedido: Confirmacao | None
+    def _relato_do_sistema(
+        self,
+        session_id: str,
+        novos: list[Event],
+        pedido: Confirmacao | None,
+        parou_esperando: bool,
     ) -> str:
-        """Conta o que o turno fez quando o modelo não pôde contar."""
-        chamadas = [pedido.chamada_id] if pedido else []
-        chamadas += [c.id for evento in novos for c in evento.get_function_calls()]
+        """Conta o que o turno fez quando o modelo não contou."""
+        do_turno = [c.id for evento in novos for c in evento.get_function_calls()]
+        respondida = [pedido.chamada_id] if pedido else []
         # O banco do condomínio diz o que foi gravado, mesmo se o evento da tool se perdeu.
-        if acoes := self._condominio.acoes_gravadas(session_id, chamadas):
-            return " ".join(self._descrever(acao) for acao in acoes)
-        if pedido:
-            for resposta in (r for evento in novos for r in evento.get_function_responses()):
-                if resposta.id == pedido.chamada_id and "motivo" in resposta.response:
-                    return f"O pedido não foi executado. {resposta.response['motivo']}"
-        raise ModeloIndisponivel
+        acoes = self._condominio.acoes_gravadas(session_id, respondida + do_turno)
+        # Só com recusas, um turno sem resposta do modelo é uma falha dele, e não um relato.
+        relatar = respondida + (do_turno if parou_esperando else [])
+        motivos = [
+            f"Um pedido não foi executado. {resposta.response['motivo']}"
+            for evento in novos
+            for resposta in evento.get_function_responses()
+            if resposta.id in relatar and "motivo" in (resposta.response or {})
+        ]
+        return " ".join([*map(self._descrever, acoes), *motivos])
 
     def _descrever(self, acao: dict) -> str:
         if acao["status"] == "autorizado":

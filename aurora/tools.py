@@ -17,6 +17,12 @@ JA_AUTORIZADO = "Esse visitante já está autorizado nessa data."
 SEM_RESERVA = "Você não tem reserva ativa dessa área nessa data."
 TAMANHO_MAXIMO_DO_NOME = 100
 CAPITULOS_POR_PERGUNTA = 3
+REESCREVER = """{pergunta}
+
+A resposta abaixo copia o regulamento. Reescreva-a com outras palavras e em frases curtas, sem mudar
+horários, prazos, valores e limites.
+
+{resposta}"""
 
 
 class Recusa(Exception):
@@ -213,7 +219,8 @@ class ToolsDoRegulamento:
 class ConsultaRegulamento(AgentTool):
     """Chama o especialista em uma sessão isolada: o que ele lê não entra na do morador.
 
-    A resposta dele também é limpa, para não levar trechos de capítulos de outros assuntos.
+    A resposta dele também não pode copiar o texto: ele tem uma chance de reescrever, e a frase que
+    continuar copiada é removida.
     """
 
     def __init__(self, agente, regulamento: Regulamento):
@@ -222,6 +229,7 @@ class ConsultaRegulamento(AgentTool):
 
     async def run_async(self, *, args: dict, tool_context: ToolContext):
         resposta = await super().run_async(args=args, tool_context=tool_context)
-        if not isinstance(resposta, str):
-            return resposta
-        return self._regulamento.limpar(resposta, pergunta=args.get("request", ""))
+        if isinstance(resposta, str) and self._regulamento.tem_copia(resposta):
+            pedido = REESCREVER.format(pergunta=args.get("request", ""), resposta=resposta)
+            resposta = await super().run_async(args={"request": pedido}, tool_context=tool_context)
+        return self._regulamento.limpar(resposta) if isinstance(resposta, str) else resposta

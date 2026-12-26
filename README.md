@@ -79,8 +79,8 @@ Cada trecho está escrito como `arquivo::nome`, em que o nome é uma classe, fun
 ### 4. O regulamento é consultado, não carregado
 
 - `aurora/tools.py::ConsultaRegulamento` roda o especialista em uma sessão isolada. Só a resposta dele entra na sessão do morador.
-- `aurora/tools.py::consultar_capitulo` entrega um capítulo por chamada e no máximo três por pergunta.
-- `aurora/regulamento.py::limpar` remove da resposta as frases que copiam capítulos de outros assuntos.
+- `aurora/tools.py::consultar_capitulo` entrega um capítulo por chamada e no máximo três por consulta.
+- `aurora/regulamento.py::tem_copia` procura na resposta oito palavras seguidas iguais às do regulamento. Se achar, o especialista tem uma chance de reescrever; `aurora/regulamento.py::limpar` remove a frase que continuar copiada.
 - `aurora/agentes.py::PRINCIPAL` é a instrução do agente principal, sem nenhum texto do regulamento.
 
 **Por que não depende do modelo:** o isolamento e a limpeza acontecem depois que o especialista responde, qualquer que seja a resposta.

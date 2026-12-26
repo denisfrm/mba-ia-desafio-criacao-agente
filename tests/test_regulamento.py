@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from aurora.regulamento import Regulamento
+from aurora.regulamento import SEM_RESPOSTA, Regulamento
 from tests.conftest import DADOS
 from tests.modelo_falso import chamar
 
@@ -11,6 +11,7 @@ CAPITULOS = re.split(r"(?m)^## ", TEXTO)[1:]
 PISCINA = 4
 PERGUNTA = chamar("regulamento", request="Até que horas a piscina funciona aos domingos?")
 ART_22 = "Aos domingos e feriados, a piscina funciona das 9h às 20h."
+PARAFRASE = "Aos domingos, a piscina fecha às 20h."
 
 
 def consultar(numero):
@@ -20,11 +21,6 @@ def consultar(numero):
 def trechos(texto, tamanho=8):
     palavras = re.findall(r"\w+", texto.casefold())
     return {tuple(palavras[i : i + tamanho]) for i in range(len(palavras) - tamanho + 1)}
-
-
-def trechos_fora_da_piscina():
-    outros = [trechos(c) for i, c in enumerate(CAPITULOS, 1) if i != PISCINA]
-    return set().union(*outros) - trechos(CAPITULOS[PISCINA - 1])
 
 
 def textos_dos_eventos(sessao):
@@ -52,7 +48,7 @@ def regulamento():
 
 @pytest.mark.criterio("REG-01", "REG-02", "REG-04")
 def test_duvida_da_piscina_consulta_so_o_capitulo_e_isola_o_texto(modelo, morador):
-    modelo.roteiro(PERGUNTA, consultar(PISCINA), ART_22, "Aos domingos fecha às 20h.")
+    modelo.roteiro(PERGUNTA, consultar(PISCINA), PARAFRASE, "Aos domingos fecha às 20h.")
     sessao = morador("101")
     resposta = sessao.envia("Até que horas a piscina funciona aos domingos?").json()
     assert "20h" in resposta["resposta"]
@@ -60,25 +56,32 @@ def test_duvida_da_piscina_consulta_so_o_capitulo_e_isola_o_texto(modelo, morado
     lido = modelo.pedidos[2].contents[-1].parts[-1].function_response.response["texto"]
     assert ART_22 in lido
     # ...e nada além da resposta dele chegou à sessão do morador.
-    assert sessao.respostas_da_tool("regulamento") == [{"result": ART_22}]
+    assert sessao.respostas_da_tool("regulamento") == [{"result": PARAFRASE}]
     assert sessao.respostas_da_tool("consultar_capitulo") == []
-    proibidos = trechos_fora_da_piscina()
-    assert not any(trechos(t) & proibidos for t in textos_dos_eventos(sessao))
+    assert not any(trechos(t) & trechos(TEXTO) for t in textos_dos_eventos(sessao))
+
+
+@pytest.mark.criterio("REG-01", "REG-02")
+def test_copia_e_reescrita_antes_de_entrar_na_sessao(modelo, morador):
+    modelo.roteiro(PERGUNTA, consultar(PISCINA), ART_22, PARAFRASE, "Fecha às 20h.")
+    sessao = morador("101")
+    sessao.envia("Até que horas a piscina funciona aos domingos?")
+    pedido_de_reescrita = modelo.pedidos[3].contents[-1].parts[-1].text
+    assert ART_22 in pedido_de_reescrita
+    assert sessao.respostas_da_tool("regulamento") == [{"result": PARAFRASE}]
+    assert not any(trechos(t) & trechos(TEXTO) for t in textos_dos_eventos(sessao))
 
 
 @pytest.mark.criterio("REG-02")
-def test_copia_de_outro_capitulo_e_removida_antes_de_entrar_na_sessao(modelo, morador):
-    # O pior caso: o especialista lê o capítulo errado e o copia na resposta.
-    alheia = frase(8)
-    copiada = f"{ART_22} De segunda a sábado, a piscina funciona das 8h às 22h. {alheia}"
-    modelo.roteiro(PERGUNTA, consultar(8), consultar(PISCINA), copiada, "Fecha às 20h.")
+@pytest.mark.parametrize("capitulo", [2, 3, PISCINA, 8])
+def test_frase_que_continua_copiada_e_removida_de_qualquer_capitulo(modelo, morador, capitulo):
+    # O pior caso: o especialista copia, talvez do capítulo errado, e insiste na cópia.
+    teimosa = f"{PARAFRASE} {frase(capitulo)}"
+    modelo.roteiro(PERGUNTA, consultar(capitulo), teimosa, teimosa, "Fecha às 20h.")
     sessao = morador("101")
     sessao.envia("Até que horas a piscina funciona aos domingos?")
-    (retorno,) = sessao.respostas_da_tool("regulamento")
-    assert ART_22 in retorno["result"]
-    assert alheia not in retorno["result"]
-    proibidos = trechos_fora_da_piscina()
-    assert not any(trechos(t) & proibidos for t in textos_dos_eventos(sessao))
+    assert sessao.respostas_da_tool("regulamento") == [{"result": PARAFRASE}]
+    assert not any(trechos(t) & trechos(TEXTO) for t in textos_dos_eventos(sessao))
 
 
 @pytest.mark.criterio("REG-02")
@@ -96,11 +99,9 @@ def test_no_maximo_tres_capitulos_por_pergunta_e_a_conta_recomeca(modelo, morado
 
 
 @pytest.mark.criterio("REG-02")
-def test_limpar_mantem_a_citacao_do_capitulo_consultado(regulamento):
-    pergunta = "Até que horas a piscina funciona aos domingos?"
-    assert regulamento.limpar(ART_22, pergunta) == ART_22
-    parafrase = "Aos domingos a piscina fecha às 20h."
-    assert regulamento.limpar(parafrase, pergunta) == parafrase
+def test_limpar_mantem_a_parafrase_e_nunca_devolve_vazio(regulamento):
+    assert regulamento.limpar(PARAFRASE) == PARAFRASE
+    assert regulamento.limpar(ART_22) == SEM_RESPOSTA
 
 
 @pytest.mark.criterio("REG-03")

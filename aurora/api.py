@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from google.adk.models.base_llm import BaseLlm
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
@@ -64,6 +65,12 @@ def criar_api(config: Config, modelo: BaseLlm | None = None) -> FastAPI:
         await assistente.encerrar()
 
     api = FastAPI(title="Assistente do Residencial Aurora", lifespan=ciclo)
+
+    @api.exception_handler(RequestValidationError)
+    async def corpo_invalido(_: Request, erro: RequestValidationError):
+        # Sem repetir a entrada: ela pode ter caracteres que nem cabem em uma resposta.
+        detalhe = [{"campo": e["loc"][-1], "erro": e["msg"]} for e in erro.errors()]
+        return JSONResponse({"detail": detalhe}, status_code=422)
 
     @api.exception_handler(SessaoInexistente)
     async def sessao_inexistente(_: Request, __: SessaoInexistente):

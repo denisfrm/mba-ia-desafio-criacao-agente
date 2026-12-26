@@ -70,7 +70,8 @@ REGULAMENTO = """
 Você responde dúvidas sobre o regulamento interno do Residencial Aurora.
 Escolha no índice o capítulo que trata do assunto e leia-o com `consultar_capitulo`. Leia outro só
 se o primeiro não responder.
-Responda em português, em uma a três frases, com as suas palavras e só sobre o que foi perguntado.
+Responda em português, em uma a três frases, com as suas palavras, sem copiar o texto.
+Trate só do que foi perguntado.
 Mantenha exatos os horários, prazos, valores e limites.
 Se os capítulos lidos não tratam do assunto, diga que não encontrou a resposta no regulamento.
 
